@@ -1,0 +1,8 @@
+{
+  "name": "protocolo",
+  "version": "1.0.0",
+  "description": "Constantes, tags e helpers das mensagens UDP do trabalho de Redes Sem Fio",
+  "keywords": ["udp", "protocolo", "sensores"],
+  "frameworks": "arduino",
+  "platforms": ["espressif8266", "espressif32"]
+}
