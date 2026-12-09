@@ -1,7 +1,9 @@
 /*
- * Trabalho Prático - Rede de Sensores Sem Fio
- * Arquivo: roteador_2.ino -> PLACA ROTEADOR 2 (R2)
- * Compatível com: ESP32-C3 e ESP32 clássico na Arduino IDE
+ * Firmware: ROTEADOR (R1 / R2)
+ *
+ * O ID do roteador não fica neste arquivo: ele é definido pelo platformio.ini
+ * (-DROTEADOR_ID="R1" ou -DROTEADOR_ID="R2"), pois o comportamento é idêntico.
+ * O número do roteador ("R1" -> 1) define o SSID do AP e a sub-rede 10.0.<n>.0/24.
  *
  * Funcionalidades:
  * - Testa se o pai candidato REALMENTE fala com o Coletor (CHECK_COLETOR -> ROTA_OK / ROTA_MORTA)
@@ -14,32 +16,35 @@
  *     's' -> Escaneia redes Wi-Fi no ar
  */
 
+#include <Arduino.h>
+#include <protocolo.h>
+
 #include <WiFi.h>
 #include <WiFiUdp.h>
 
-// ===================== CONFIGURAÇÃO DO ROTEADOR 2 =====================
-#define ROUTER_NUM 2
+#ifndef ROTEADOR_ID
+  #error "ROTEADOR_ID nao definido. Compile com os ambientes roteador_1 ou roteador_2."
+#endif
 
-// true  = Teste sem PC (R1 funciona como Roteador + Coletor final no Monitor Serial)
-// false = Modo oficial com PC (R1 e R2 enviam para o Hotspot GRUPO_COLETOR do Linux)
-#define MODO_TESTE_SEM_PC true
+// ===================== CONFIGURAÇÃO DO ROTEADOR =====================
+// 1 = Teste sem PC (R1 funciona como Roteador + Coletor final no Monitor Serial)
+// 0 = Modo oficial com PC (R1 e R2 enviam para o Hotspot GRUPO_COLETOR do Linux)
+#ifndef MODO_TESTE_SEM_PC
+  #define MODO_TESTE_SEM_PC 0
+#endif
 
-const int CANAL_WIFI             = 6;
-const char* WIFI_PASS            = "senha1234";
-const char* PREFIXO_ROTEADOR     = "GRUPO_R";
-const char* SSID_COLETOR         = "GRUPO_COLETOR";
-const uint16_t UDP_PORT          = 5000;
+const int CANAL_WIFI = 6;
 
-const unsigned long TIMEOUT_PAI_MS               = 500;   // Timeout esperando ACK/ROTA_OK do pai
-const unsigned long INTERVALO_PING_MS            = 2000;  // Heartbeat quando conectado ao pai
-const unsigned long INTERVALO_BUSCA_MS           = 8000;  // Intervalo entre buscas se estiver sem pai
-const unsigned long INTERVALO_VOLTAR_COLETOR_MS  = 15000; // Se estiver em outro roteador, testa a cada 15s se o Coletor direto voltou
-const int MAX_FALHAS_PAI                         = 3;     // Falhas até trocar de pai
-// ======================================================================
+const unsigned long TIMEOUT_PAI_MS              = 500;   // Timeout esperando ACK/ROTA_OK do pai
+const unsigned long INTERVALO_PING_MS           = 2000;  // Heartbeat quando conectado ao pai
+const unsigned long INTERVALO_BUSCA_MS          = 8000;  // Intervalo entre buscas se estiver sem pai
+const unsigned long INTERVALO_VOLTAR_COLETOR_MS = 15000; // Se estiver em outro roteador, testa a cada 15s se o Coletor direto voltou
+const int MAX_FALHAS_PAI                        = 3;     // Falhas até trocar de pai
+// ====================================================================
 
 char MEU_ID[12];
 char MEU_SSID[32];
-const IPAddress MEU_AP_IP(10, 0, ROUTER_NUM, 1);
+int numeroRoteador = 0;
 const IPAddress SUBNET_MASK(255, 255, 255, 0);
 
 enum TipoPai {
@@ -62,9 +67,11 @@ unsigned long ultimaBuscaMs = 0;
 unsigned long ultimoTesteColetorDiretoMs = 0;
 
 void iniciarMeuAP() {
-  WiFi.softAPConfig(MEU_AP_IP, MEU_AP_IP, SUBNET_MASK);
+  IPAddress meuApIp(10, 0, numeroRoteador, 1);
+
+  WiFi.softAPConfig(meuApIp, meuApIp, SUBNET_MASK);
   delay(100);
-  WiFi.softAP(MEU_SSID, WIFI_PASS, CANAL_WIFI, 0, 4);
+  WiFi.softAP(MEU_SSID, protocolo::WIFI_PASS, CANAL_WIFI, 0, 4);
   delay(100);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.setSleep(false);
@@ -96,10 +103,10 @@ bool testarCaminhoAteColetorNoPai(TipoPai tipoPretendido) {
   }
 
   char pergunta[48];
-  snprintf(pergunta, sizeof(pergunta), "CHECK_COLETOR;%s", MEU_ID);
+  protocolo::montarCheckColetor(pergunta, sizeof(pergunta), MEU_ID);
 
   for (int tentativa = 0; tentativa < 2; tentativa++) {
-    udp.beginPacket(ipAlvo, UDP_PORT);
+    udp.beginPacket(ipAlvo, protocolo::UDP_PORT);
     udp.write((const uint8_t*)pergunta, strlen(pergunta));
     udp.endPacket();
 
@@ -118,7 +125,7 @@ bool testarCaminhoAteColetorNoPai(TipoPai tipoPretendido) {
 
         if (remIP == ipAlvo) {
           // Resposta do Coletor ("ROTA_OK;C") ou de outro Roteador ("ROTA_OK;R2->R3->C")
-          if (strncmp(buf, "ROTA_OK", 7) == 0 || strncmp(buf, "PONG;OK", 7) == 0) {
+          if (protocolo::respostaRotaOk(buf)) {
             char* rotaDoPai = strchr(buf, ';');
             if (rotaDoPai) {
               rotaDoPai++; // pula ';'
@@ -141,7 +148,7 @@ bool testarCaminhoAteColetorNoPai(TipoPai tipoPretendido) {
             }
             return true;
           }
-          if (strncmp(buf, "ROTA_MORTA", 10) == 0) {
+          if (protocolo::respostaRotaMorta(buf)) {
             return false;
           }
         }
@@ -163,7 +170,7 @@ bool tentarAssociar(const String& ssidAlvo, TipoPai tipo) {
 
   WiFi.disconnect(false);
   delay(100);
-  WiFi.begin(ssidAlvo.c_str(), WIFI_PASS);
+  WiFi.begin(ssidAlvo.c_str(), protocolo::WIFI_PASS);
 
   unsigned long inicio = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - inicio) < 5500) {
@@ -183,7 +190,7 @@ bool tentarAssociar(const String& ssidAlvo, TipoPai tipo) {
     paiAtual = tipo;
     ssidPaiAtual = ssidAlvo;
     falhasPai = 0;
-    Serial.printf("[%s] ROTA CONFIRMADA ate o Coletor via %s! (Gateway=%s, RSSI=%ld dBm)\n",
+    Serial.printf("[%s] ROTA CONFIRMADA ate o Coletor via %s! (Gateway=%s, RSSI=%d dBm)\n",
                   MEU_ID,
                   ssidPaiAtual.c_str(),
                   WiFi.gatewayIP().toString().c_str(),
@@ -208,15 +215,15 @@ void escolherPai() {
     return;
   }
 
-#if MODO_TESTE_SEM_PC && (ROUTER_NUM == 1)
-  if (!bloquearColetor) {
-    paiAtual = PAI_COLETOR_LOCAL_TESTE;
-    ssidPaiAtual = "COLETOR_LOCAL_R1";
-    falhasPai = 0;
-    Serial.printf("[%s] Modo Teste Sem PC ativo: %s operando como Coletor Final.\n", MEU_ID, MEU_ID);
-    return;
+  if (MODO_TESTE_SEM_PC && numeroRoteador == 1) {
+    if (!bloquearColetor) {
+      paiAtual = PAI_COLETOR_LOCAL_TESTE;
+      ssidPaiAtual = "COLETOR_LOCAL_R1";
+      falhasPai = 0;
+      Serial.printf("[%s] Modo Teste Sem PC ativo: %s operando como Coletor Final.\n", MEU_ID, MEU_ID);
+      return;
+    }
   }
-#endif
 
   paiAtual = PAI_NENHUM;
   ssidPaiAtual = "NENHUM";
@@ -226,7 +233,7 @@ void escolherPai() {
 
   bool achouColetor = false;
   for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i) == String(SSID_COLETOR)) {
+    if (WiFi.SSID(i) == String(protocolo::SSID_COLETOR)) {
       achouColetor = true;
       break;
     }
@@ -235,7 +242,7 @@ void escolherPai() {
   // 1ª opção: Caminho direto ao Coletor C
   if (achouColetor && !bloquearColetor) {
     WiFi.scanDelete();
-    if (tentarAssociar(SSID_COLETOR, PAI_COLETOR)) {
+    if (tentarAssociar(protocolo::SSID_COLETOR, PAI_COLETOR)) {
       return;
     }
     n = WiFi.scanNetworks();
@@ -244,7 +251,7 @@ void escolherPai() {
   // 2ª opção: Outro roteador GRUPO_R* (testando se ele realmente chega ao Coletor!)
   for (int i = 0; i < n; i++) {
     String ssidEncontrado = WiFi.SSID(i);
-    if (ssidEncontrado.startsWith(PREFIXO_ROTEADOR) && ssidEncontrado != String(MEU_SSID)) {
+    if (ssidEncontrado.startsWith(protocolo::PREFIXO_ROTEADOR) && ssidEncontrado != String(MEU_SSID)) {
       Serial.printf("  [SCAN] Testando candidato %s (%ld dBm)...\n",
                     ssidEncontrado.c_str(), WiFi.RSSI(i));
       if (tentarAssociar(ssidEncontrado, PAI_OUTRO_ROTEADOR)) {
@@ -263,7 +270,7 @@ void escanearCanal() {
   Serial.println("\n--- SCAN DE REDES WI-FI VIZINHAS ---");
   int n = WiFi.scanNetworks();
   for (int i = 0; i < n; i++) {
-    Serial.printf("  %2d: SSID=%-24s | Canal=%2d | RSSI=%4ld dBm\n",
+    Serial.printf("  %2d: SSID=%-24s | Canal=%2ld | RSSI=%4ld dBm\n",
                   i + 1, WiFi.SSID(i).c_str(), WiFi.channel(i), WiFi.RSSI(i));
   }
   WiFi.scanDelete();
@@ -301,7 +308,8 @@ bool tenhoRotaVivaParaColetor(const char* idQuemPerguntou) {
 
   // Se quem está perguntando já faz parte da minha rota até o Coletor (ex: R1->R2->R3), seria laço!
   if (idQuemPerguntou && strlen(idQuemPerguntou) > 0) {
-    String ssidDeQuemPerguntou = String("GRUPO_") + idQuemPerguntou;
+    char ssidDeQuemPerguntou[32];
+    protocolo::montarSsidDeId(ssidDeQuemPerguntou, sizeof(ssidDeQuemPerguntou), idQuemPerguntou);
     if (ssidPaiAtual == ssidDeQuemPerguntou || rotaAteColetor.indexOf(idQuemPerguntou) >= 0) {
       return false;
     }
@@ -321,7 +329,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
   if (isolarRoteador || paiAtual == PAI_NENHUM) {
     // Avisa imediatamente ao filho que este roteador está sem saída para o Coletor!
     udp.beginPacket(ipFilho, portaFilho);
-    udp.print("ROTA_MORTA");
+    udp.print(protocolo::TAG_ROTA_MORTA);
     udp.endPacket();
     Serial.printf("[%s] Pacote recusado: estou SEM ROTA para o Coletor! Avisando filho.\n", MEU_ID);
     return;
@@ -355,7 +363,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
                   MEU_ID, millis(), origem, seq, rttAnt, caminhoFinal, potencias);
 
     char ackMsg[48];
-    snprintf(ackMsg, sizeof(ackMsg), "ACK;%s;%s", origem, seq);
+    protocolo::montarAck(ackMsg, sizeof(ackMsg), origem, seq);
     udp.beginPacket(ipFilho, portaFilho);
     udp.write((const uint8_t*)ackMsg, strlen(ackMsg));
     udp.endPacket();
@@ -365,7 +373,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
   if (WiFi.status() != WL_CONNECTED) {
     paiAtual = PAI_NENHUM;
     udp.beginPacket(ipFilho, portaFilho);
-    udp.print("ROTA_MORTA");
+    udp.print(protocolo::TAG_ROTA_MORTA);
     udp.endPacket();
     return;
   }
@@ -374,11 +382,12 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
   IPAddress destPai = WiFi.gatewayIP();
 
   char msgEncaminhada[200];
-  snprintf(msgEncaminhada, sizeof(msgEncaminhada), "DATA;%s;%s;%s;%s->%s;%s,%ld",
-           origem, seq, rttAnt, caminho, MEU_ID, potencias, rssiDoMeuPai);
+  protocolo::montarDadosEncaminhados(msgEncaminhada, sizeof(msgEncaminhada),
+                                     origem, seq, rttAnt, caminho, MEU_ID,
+                                     potencias, rssiDoMeuPai);
 
   if (!(bloquearColetor && paiAtual == PAI_COLETOR)) {
-    udp.beginPacket(destPai, UDP_PORT);
+    udp.beginPacket(destPai, protocolo::UDP_PORT);
     udp.write((const uint8_t*)msgEncaminhada, strlen(msgEncaminhada));
     udp.endPacket();
   }
@@ -387,7 +396,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
                 MEU_ID, ssidPaiAtual.c_str(), destPai.toString().c_str(), msgEncaminhada);
 
   char ackEsperado[32];
-  snprintf(ackEsperado, sizeof(ackEsperado), "ACK;%s;%s", origem, seq);
+  protocolo::montarAck(ackEsperado, sizeof(ackEsperado), origem, seq);
 
   unsigned long inicio = millis();
   char bufAck[64];
@@ -432,8 +441,9 @@ void setup() {
   Serial.begin(115200);
   delay(1500);
 
-  snprintf(MEU_ID, sizeof(MEU_ID), "R%d", ROUTER_NUM);
-  snprintf(MEU_SSID, sizeof(MEU_SSID), "%s%d", PREFIXO_ROTEADOR, ROUTER_NUM);
+  numeroRoteador = protocolo::numeroDoRoteador(ROTEADOR_ID);
+  snprintf(MEU_ID, sizeof(MEU_ID), "%s", ROTEADOR_ID);
+  protocolo::montarSsidRoteador(MEU_SSID, sizeof(MEU_SSID), numeroRoteador);
 
   Serial.printf("\n=== INICIANDO ROTEADOR %s ===\n", MEU_ID);
   Serial.println("Comandos seriais: 'f' = cortar/voltar Coletor direto | 'i' = isolar roteador (sem saida) | 's' = scan");
@@ -442,7 +452,7 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   iniciarMeuAP();
 
-  udp.begin(UDP_PORT);
+  udp.begin(protocolo::UDP_PORT);
   escolherPai();
 }
 
@@ -458,7 +468,7 @@ void loop() {
     buffer[lidos] = '\0';
 
     // Quando um Sensor ou outro Roteador pergunta se este roteador chega até o Coletor:
-    if (strncmp(buffer, "CHECK_COLETOR", 13) == 0 || strncmp(buffer, "PING", 4) == 0) {
+    if (protocolo::ehCheckColetor(buffer) || protocolo::ehPing(buffer)) {
       char* idOrigem = strchr(buffer, ';');
       if (idOrigem) idOrigem++; // pula o ';'
 
@@ -466,12 +476,12 @@ void loop() {
 
       udp.beginPacket(ipRemoto, portaRemota);
       if (rotaOk) {
-        udp.printf("ROTA_OK;%s", rotaAteColetor.c_str());
+        udp.printf("%s;%s", protocolo::TAG_ROTA_OK, rotaAteColetor.c_str());
       } else {
-        udp.print("ROTA_MORTA");
+        udp.print(protocolo::TAG_ROTA_MORTA);
       }
       udp.endPacket();
-    } else if (strncmp(buffer, "DATA;", 5) == 0) {
+    } else if (protocolo::ehDados(buffer)) {
       encaminharMensagem(buffer, ipRemoto, portaRemota);
     }
   }
@@ -491,15 +501,17 @@ void loop() {
     if (paiAtual == PAI_OUTRO_ROTEADOR && !bloquearColetor &&
         (agora - ultimoTesteColetorDiretoMs >= INTERVALO_VOLTAR_COLETOR_MS)) {
       ultimoTesteColetorDiretoMs = agora;
-#if MODO_TESTE_SEM_PC && (ROUTER_NUM == 1)
-      escolherPai();
-      return;
-#else
+
+      if (MODO_TESTE_SEM_PC && numeroRoteador == 1) {
+        escolherPai();
+        return;
+      }
+
       int n = WiFi.scanNetworks();
       bool coletorVisivel = false;
       int rssiColetor = -1000;
       for (int i = 0; i < n; i++) {
-        if (WiFi.SSID(i) == String(SSID_COLETOR)) {
+        if (WiFi.SSID(i) == String(protocolo::SSID_COLETOR)) {
           coletorVisivel = true;
           rssiColetor = WiFi.RSSI(i);
           break;
@@ -509,14 +521,13 @@ void loop() {
 
       if (coletorVisivel && rssiColetor > -85) {
         Serial.printf("[%s] Coletor direto (%s, %d dBm) enxergado novamente! Tentando voltar para rota direta...\n",
-                      MEU_ID, SSID_COLETOR, rssiColetor);
-        if (!tentarAssociar(SSID_COLETOR, PAI_COLETOR)) {
+                      MEU_ID, protocolo::SSID_COLETOR, rssiColetor);
+        if (!tentarAssociar(protocolo::SSID_COLETOR, PAI_COLETOR)) {
           // Se ainda não conseguiu falar com o Coletor, reconecta rapidamente ao roteador anterior
           escolherPai();
         }
         return;
       }
-#endif
     }
 
     if (agora - ultimoPingMs >= INTERVALO_PING_MS) {
