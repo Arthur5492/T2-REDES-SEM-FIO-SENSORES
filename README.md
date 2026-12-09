@@ -27,7 +27,9 @@ redes_t2/
 │   └── protocolo/
 │       ├── protocolo.h         # constantes, tags e helpers das mensagens UDP
 │       └── library.json
-├── coletor/coletor.py          # Coletor C (PC Linux): grava CSV e responde ACK
+├── coletor/
+│   ├── coletor.py              # Coletor C (PC Linux): grava CSV e responde ACK
+│   └── log_serial.py           # Logger serial com timestamps e envio de comandos
 ├── requirements.txt            # dependências Python (platformio e pyserial)
 ├── .gitignore
 └── README.md
@@ -45,12 +47,15 @@ redes_t2/
   firmwares não dupliquem o formato das mensagens.
 - [`coletor/coletor.py`](coletor/coletor.py): programa do Coletor `C` para rodar no Linux,
   gravando o CSV e respondendo `ACK`.
+- [`coletor/log_serial.py`](coletor/log_serial.py): logger serial com timestamp de
+  milissegundos. Grava um arquivo de log e envia comandos digitados no terminal para a placa.
 
 ---
 
 ## Pré-requisitos
 
-1. **PlatformIO Core** (CLI) ou a extensão **PlatformIO IDE** no VS Code, e `pyserial` (opcional para monitor serial via Python):
+1. **PlatformIO Core** (CLI) ou a extensão **PlatformIO IDE** no VS Code, e `pyserial`
+   (monitor serial via Python e `log_serial.py`):
    ```bash
    pip install -r requirements.txt
    ```
@@ -89,7 +94,16 @@ pio device monitor
 # Alternativa via Python (pyserial), caso não tenha o `pio` global
 # (use `python -m serial.tools.list_ports` para listar as portas; --exit-char 3 permite sair com Ctrl+C)
 python -m serial.tools.miniterm <PORTA> 115200 --exit-char 3
+
+# Logger serial com timestamp de milissegundos e envio de comandos
+python coletor/log_serial.py --list
+python coletor/log_serial.py <PORTA>                 # grava em logs/<porta>_<data>.log
+python coletor/log_serial.py <PORTA> logs/s1.log     # caminho de log explícito
+python coletor/log_serial.py <PORTA> --baud 115200
 ```
+
+> No `log_serial.py`, digite o comando e pressione Enter para enviá-lo à placa. Use
+> Ctrl+C para sair.
 
 > No VS Code, use o seletor de ambiente da barra inferior do PlatformIO e os botões
 > **Build** / **Upload** / **Monitor**.
@@ -119,39 +133,44 @@ build_flags = -DSENSOR_ID=\"S3\"
 
 Usando **1 Sensor + 2 Roteadores (`R1` e `R2`)**, sem configurar o Hotspot no Linux:
 
-1. O modo de teste vem **ativado por padrão** em `src/roteador/main.cpp`:
-   ```cpp
-   #ifndef MODO_TESTE_SEM_PC
-     #define MODO_TESTE_SEM_PC 1
-   #endif
-   ```
-2. **Grave o Roteador 1 (`R1`)**:
+O modo de teste vem **desativado por padrão** em `src/roteador/main.cpp`
+(`MODO_TESTE_SEM_PC` vale `0`, modo oficial com PC):
+
+```cpp
+#ifndef MODO_TESTE_SEM_PC
+  #define MODO_TESTE_SEM_PC 0
+#endif
+```
+
+Para ativar o modo de teste, faça uma destas alterações:
+
+- acrescente `-DMODO_TESTE_SEM_PC=1` ao `build_flags` dos dois ambientes de roteador no
+  `platformio.ini`;
+- ou altere o valor padrão em `src/roteador/main.cpp` de `0` para `1`.
+
+```ini
+build_flags = -DROTEADOR_ID=\"R1\" -DMODO_TESTE_SEM_PC=1
+```
+
+1. **Grave o Roteador 1 (`R1`)**:
    ```bash
    pio run -e roteador_1 -t upload
    ```
    Neste modo, `R1` atua como Roteador + Coletor final (imprime a linha CSV no Monitor
    Serial a `115200` baud).
-3. **Grave o Roteador 2 (`R2`)**:
+2. **Grave o Roteador 2 (`R2`)**:
    ```bash
    pio run -e roteador_2 -t upload
    ```
    `R2` se associa automaticamente ao `R1` (`GRUPO_R1`) e mantém o próprio AP (`GRUPO_R2`).
-4. **Grave o Sensor (`S1`)**:
+3. **Grave o Sensor (`S1`)**:
    ```bash
    pio run -e sensor_1 -t upload
    ```
    Teste desligar `R1` ou `R2`, ou forçar `S1` a passar por `S1 -> R2 -> R1`.
 
-Para voltar ao modo oficial (com o PC), altere o valor padrão em
-`src/roteador/main.cpp`:
-```cpp
-#define MODO_TESTE_SEM_PC 0
-```
-ou acrescente a macro ao `build_flags` dos dois ambientes de roteador no
-`platformio.ini`:
-```ini
-build_flags = -DROTEADOR_ID=\"R1\" -DMODO_TESTE_SEM_PC=0
-```
+Para voltar ao modo oficial (com o PC), remova a macro `-DMODO_TESTE_SEM_PC=1` ou use
+`-DMODO_TESTE_SEM_PC=0`.
 
 ---
 
@@ -171,8 +190,8 @@ build_flags = -DROTEADOR_ID=\"R1\" -DMODO_TESTE_SEM_PC=0
    # opcional: python3 coletor/coletor.py medicoes.csv
    ```
 
-3. **Grave `R1` e `R2` em modo oficial**: ajuste `MODO_TESTE_SEM_PC` para `0`
-   (veja a seção anterior) e grave:
+3. **Grave `R1` e `R2` em modo oficial**: mantenha `MODO_TESTE_SEM_PC` em `0` (padrão)
+   e grave:
    ```bash
    pio run -e roteador_1 -t upload
    pio run -e roteador_2 -t upload
@@ -187,14 +206,83 @@ build_flags = -DROTEADOR_ID=\"R1\" -DMODO_TESTE_SEM_PC=0
 ### Cenários de falha (Seção 2.3 item 7)
 
 - **Cenário 1 (cai um roteador)**: desligue da tomada/USB o roteador pelo qual o sensor
-  está enviando. Após 3 pacotes sem `ACK` (~3 s), o sensor escaneia e migra sozinho para o
-  outro roteador.
+  está enviando. No nível 3 (padrão), após 3 pacotes sem `ACK` (~3 s), o sensor escaneia e
+  migra sozinho para o outro roteador.
 - **Cenário 2 (cai o caminho direto de um roteador até o Coletor)**: no Monitor Serial do
   roteador (ex.: `R1`), digite `f` e pressione Enter. Ele para de ouvir o Coletor `C`,
   detecta a perda de `ACK`/heartbeat sozinho e passa a usar `R2` como pai
   (`S1 -> R1 -> R2 -> C`). Digite `f` novamente para restaurar.
 - **Scan de ocupação do canal (Seção 4.2 item 4)**: digite `s` no Monitor Serial do
   roteador para listar as redes Wi-Fi vizinhas com canal e RSSI.
+
+---
+
+## Comandos seriais de teste
+
+Digite o comando no Monitor Serial e pressione Enter. A placa aplica o comando na hora, sem
+regravação.
+
+| Placa    | Comando | Ação                                                   |
+|----------|---------|--------------------------------------------------------|
+| Sensor   | `1`     | Nível 1: timeout de 250 ms e 1 falha                   |
+| Sensor   | `2`     | Nível 2: timeout de 950 ms e 1 falha                   |
+| Sensor   | `3`     | Nível 3 (padrão): timeout de 600 ms e 3 falhas         |
+| Sensor   | `4`     | Nível 4: timeout de 600 ms e 6 falhas                  |
+| Sensor   | `h`     | Liga/desliga a histerese de 6 dB                       |
+| Roteador | `f`     | Corta/restaura o caminho direto até o Coletor          |
+| Roteador | `i`     | Isola/restaura o roteador (caminho sem saída)          |
+| Roteador | `s`     | Lista as redes Wi-Fi vizinhas (canal e RSSI)           |
+
+O sensor mostra o nível ativo nas linhas `[CONFIG]`. O roteador mostra o estado nas linhas
+`[COMANDO SERIAL]`.
+
+---
+
+## Investigação: limiar de perda e histerese
+
+O sensor pode mudar o limiar de detecção de perda e a histerese pelo Monitor Serial. Isto
+permite comparar o tempo de recuperação sem regravar o firmware.
+
+### Parâmetros
+
+| Comando       | Timeout do ACK | Falhas até trocar | Tempo nominal             |
+|---------------|----------------|-------------------|---------------------------|
+| `1`           | 250 ms         | 1                 | 250 ms                    |
+| `2`           | 950 ms         | 1                 | 1 s                       |
+| `3` (padrão)  | 600 ms         | 3                 | 3 s                       |
+| `4`           | 600 ms         | 6                 | 6 s                       |
+| `h`           | —              | —                 | alterna histerese de 6 dB |
+
+A histerese fica **desativada por padrão**. Com a histerese ativa, o sensor mantém o pai
+atual se o outro candidato não for pelo menos 6 dB mais forte. Isto reduz a troca oscilante
+entre `R1` e `R2`.
+
+### Procedimento
+
+1. Grave `R1`, `R2` e `S1`. Use o Modo 1 (sem PC) ou o Modo 2 (com Coletor).
+2. Abra o logger no sensor:
+   ```bash
+   python coletor/log_serial.py <PORTA_SENSOR>
+   ```
+3. Selecione o nível com `1`–`4`. Ligue ou desligue a histerese com `h`.
+4. Abra outro logger no roteador que atende o sensor:
+   ```bash
+   python coletor/log_serial.py <PORTA_ROTEADOR>
+   ```
+5. Cause uma falha controlada: desligue o roteador, ou use `f`/`i` no Monitor Serial dele.
+6. Compare os carimbos de tempo das linhas `[TIMEOUT]`, `[RECUPERACAO]`, `[SCAN]` e
+   `[HISTERESE]`.
+
+### O que observar
+
+- O tempo entre a falha e a linha `[RECUPERACAO]` deve ficar próximo do tempo nominal do
+  nível.
+- Níveis baixos recuperam rápido, mas podem trocar de pai por perda isolada de um `ACK`.
+- Níveis altos evitam troca falsa, mas deixam o sensor mais tempo sem `ACK`.
+- Com histerese ativa, o sensor só troca quando o novo pai é pelo menos 6 dB melhor.
+
+O arquivo de log tem timestamp de milissegundos. Use-o para calcular os tempos e comparar
+os níveis.
 
 ---
 
