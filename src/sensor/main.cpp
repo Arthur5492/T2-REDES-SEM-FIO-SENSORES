@@ -1,7 +1,8 @@
 /*
- * Trabalho Prático - Rede de Sensores Sem Fio
- * Arquivo: sensor_2.ino -> PLACA SENSOR 2 (S2)
- * Compatível com: ESP32-C3, ESP32 clássico e ESP8266 na Arduino IDE
+ * Firmware: SENSOR (S1 / S2)
+ *
+ * O ID do sensor não fica neste arquivo: ele é definido pelo platformio.ini
+ * (-DSENSOR_ID="S1" ou -DSENSOR_ID="S2"), pois o comportamento é idêntico.
  *
  * Funcionalidades:
  * - Ordena os roteadores encontrados por potência de sinal (RSSI)
@@ -9,26 +10,26 @@
  *   REALMENTE fala com o Coletor (ROTA_OK) ou se é um caminho sem saída (ROTA_MORTA)!
  * - Se um roteador estiver sem saída (ex: R2 isolado), o sensor rejeita esse roteador
  *   mesmo que o RSSI dele seja forte e conecta automaticamente no outro roteador!
+ *
+ * Compatível com ESP8266 (ambiente padrão) e ESP32 (caso a placa seja trocada
+ * no platformio.ini).
  */
 
-#if defined(ESP32)
-  #include <WiFi.h>
-#elif defined(ESP8266)
-  #include <ESP8266WiFi.h>
-#endif
+#include <Arduino.h>
+#include <protocolo.h>
+
+#include <ESP8266WiFi.h>
 #include <WiFiUdp.h>
 
-// ===================== CONFIGURAÇÃO DO SENSOR 2 =====================
-#define SENSOR_ID "S2"
+#ifndef SENSOR_ID
+  #error "SENSOR_ID nao definido. Compile com os ambientes primeiro."
+#endif
 
-const char* PREFIXO_ROTEADOR = "GRUPO_R"; // Aceita GRUPO_R1, GRUPO_R2, GRUPO_R3, etc.
-const char* WIFI_PASS        = "senha1234";
-const uint16_t UDP_PORT      = 5000;
-
+// ===================== CONFIGURAÇÃO DO SENSOR =====================
 const unsigned long INTERVALO_ENVIO_MS = 1000; // 1 mensagem por segundo
 const unsigned long TIMEOUT_ACK_MS     = 600;  // Tempo máximo esperando ACK/ROTA_OK
 const int MAX_FALHAS_SEGUIDAS          = 3;    // Troca de roteador após 3 falhas
-// ====================================================================
+// ==================================================================
 
 struct CandidatoRoteador {
   String ssid;
@@ -55,10 +56,10 @@ bool roteadorFalaComColetor() {
   }
 
   char pergunta[48];
-  snprintf(pergunta, sizeof(pergunta), "CHECK_COLETOR;%s", SENSOR_ID);
+  protocolo::montarCheckColetor(pergunta, sizeof(pergunta), SENSOR_ID);
 
   for (int tentativa = 0; tentativa < 2; tentativa++) {
-    udp.beginPacket(ipRoteador, UDP_PORT);
+    udp.beginPacket(ipRoteador, protocolo::UDP_PORT);
     udp.write((const uint8_t*)pergunta, strlen(pergunta));
     udp.endPacket();
 
@@ -70,10 +71,10 @@ bool roteadorFalaComColetor() {
         int lidos = udp.read(buf, sizeof(buf) - 1);
         buf[lidos] = '\0';
 
-        if (strncmp(buf, "ROTA_OK", 7) == 0 || strncmp(buf, "PONG;OK", 7) == 0) {
+        if (protocolo::respostaRotaOk(buf)) {
           return true;
         }
-        if (strncmp(buf, "ROTA_MORTA", 10) == 0) {
+        if (protocolo::respostaRotaMorta(buf)) {
           return false;
         }
       }
@@ -89,7 +90,7 @@ bool conectarETestarRoteador(const String& ssidAlvo, int rssiScan) {
                 SENSOR_ID, ssidAlvo.c_str(), rssiScan);
   WiFi.disconnect(false);
   delay(100);
-  WiFi.begin(ssidAlvo.c_str(), WIFI_PASS);
+  WiFi.begin(ssidAlvo.c_str(), protocolo::WIFI_PASS);
 
   unsigned long inicio = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - inicio) < 5500) {
@@ -109,7 +110,7 @@ bool conectarETestarRoteador(const String& ssidAlvo, int rssiScan) {
   if (roteadorFalaComColetor()) {
     ssidPaiAtual = ssidAlvo;
     falhasSeguidas = 0;
-    Serial.printf("[%s] APROVADO! %s fala com o Coletor! (Meu IP=%s | Gateway=%s | RSSI=%ld dBm)\n",
+    Serial.printf("[%s] APROVADO! %s fala com o Coletor! (Meu IP=%s | Gateway=%s | RSSI=%d dBm)\n",
                   SENSOR_ID,
                   ssidPaiAtual.c_str(),
                   WiFi.localIP().toString().c_str(),
@@ -126,7 +127,8 @@ bool conectarETestarRoteador(const String& ssidAlvo, int rssiScan) {
 
 // Escaneia todos os roteadores GRUPO_R*, ordena por potência (RSSI) e testa até achar um com rota válida!
 void escolherEMudarRoteador() {
-  Serial.printf("\n[%s] Escaneando roteadores disponiveis (GRUPO_R*)...\n", SENSOR_ID);
+  Serial.printf("\n[%s] Escaneando roteadores disponiveis (%s*)...\n",
+                SENSOR_ID, protocolo::PREFIXO_ROTEADOR);
   int n = WiFi.scanNetworks();
 
   CandidatoRoteador candidatos[10];
@@ -134,7 +136,7 @@ void escolherEMudarRoteador() {
 
   for (int i = 0; i < n && totalCandidatos < 10; i++) {
     String ssid = WiFi.SSID(i);
-    if (ssid.startsWith(PREFIXO_ROTEADOR)) {
+    if (ssid.startsWith(protocolo::PREFIXO_ROTEADOR)) {
       candidatos[totalCandidatos].ssid  = ssid;
       candidatos[totalCandidatos].rssi  = WiFi.RSSI(i);
       candidatos[totalCandidatos].canal = WiFi.channel(i);
@@ -146,7 +148,8 @@ void escolherEMudarRoteador() {
   WiFi.scanDelete();
 
   if (totalCandidatos == 0) {
-    Serial.printf("[%s] Nenhum roteador GRUPO_R* encontrado no ar no momento.\n", SENSOR_ID);
+    Serial.printf("[%s] Nenhum roteador %s* encontrado no ar no momento.\n",
+                  SENSOR_ID, protocolo::PREFIXO_ROTEADOR);
     return;
   }
 
@@ -183,7 +186,7 @@ void setup() {
   WiFi.setSleep(false);
 #endif
 
-  udp.begin(UDP_PORT);
+  udp.begin(protocolo::UDP_PORT);
   escolherEMudarRoteador();
 }
 
@@ -208,15 +211,15 @@ void loop() {
   IPAddress ipPai = WiFi.gatewayIP();
 
   char mensagem[160];
-  snprintf(mensagem, sizeof(mensagem), "DATA;%s;%lu;%ld;%s;%ld",
-           SENSOR_ID, (unsigned long)seqNum, ultimoRttMs, SENSOR_ID, rssiPai);
+  protocolo::montarDadosSensor(mensagem, sizeof(mensagem), SENSOR_ID,
+                               (unsigned long)seqNum, ultimoRttMs, rssiPai);
 
   while (udp.parsePacket() > 0) {
     udp.flush();
   }
 
   unsigned long tEnvio = millis();
-  udp.beginPacket(ipPai, UDP_PORT);
+  udp.beginPacket(ipPai, protocolo::UDP_PORT);
   udp.write((const uint8_t*)mensagem, strlen(mensagem));
   udp.endPacket();
 
@@ -227,7 +230,7 @@ void loop() {
   bool rotaMortaDetectada = false;
   char bufferAck[64];
   char ackEsperado[32];
-  snprintf(ackEsperado, sizeof(ackEsperado), "ACK;%s;%lu", SENSOR_ID, (unsigned long)seqNum);
+  protocolo::montarAckSeq(ackEsperado, sizeof(ackEsperado), SENSOR_ID, (unsigned long)seqNum);
 
   while (millis() - tEnvio < TIMEOUT_ACK_MS) {
     int tam = udp.parsePacket();
@@ -243,7 +246,7 @@ void loop() {
         break;
       }
       // Se o roteador avisou que ficou sem saída (ROTA_MORTA), já troca na hora!
-      if (strncmp(bufferAck, "ROTA_MORTA", 10) == 0) {
+      if (protocolo::respostaRotaMorta(bufferAck)) {
         rotaMortaDetectada = true;
         break;
       }
