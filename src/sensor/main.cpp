@@ -25,10 +25,13 @@
   #error "SENSOR_ID nao definido. Compile com os ambientes primeiro."
 #endif
 
-// ===================== CONFIGURAÇÃO DO SENSOR =====================
+// ===================== CONFIGURACAO DO SENSOR =====================
 const unsigned long INTERVALO_ENVIO_MS = 1000; // 1 mensagem por segundo
-const unsigned long TIMEOUT_ACK_MS     = 600;  // Tempo máximo esperando ACK/ROTA_OK
-const int MAX_FALHAS_SEGUIDAS          = 3;    // Troca de roteador após 3 falhas
+const int MARGEM_HISTERESE_DB          = 6;    // Margem minima em dB para trocar de pai
+
+unsigned long timeoutAckMs = 600; // Padrao nivel 3 (3 s = 3 x 1 s)
+int maxFalhasSeguidas      = 3;
+bool histereseAtiva        = false;
 // ==================================================================
 
 struct CandidatoRoteador {
@@ -65,7 +68,7 @@ bool roteadorFalaComColetor() {
 
     unsigned long inicio = millis();
     char buf[64];
-    while (millis() - inicio < TIMEOUT_ACK_MS) {
+    while (millis() - inicio < timeoutAckMs) {
       int tam = udp.parsePacket();
       if (tam > 0) {
         int lidos = udp.read(buf, sizeof(buf) - 1);
@@ -164,6 +167,26 @@ void escolherEMudarRoteador() {
     }
   }
 
+  // Com histerese ativa, mantem preferencia pelo pai atual salvo se outro for >= MARGEM_HISTERESE_DB melhor
+  if (histereseAtiva && ssidPaiAtual.length() > 0) {
+    int idxAtual = -1;
+    for (int i = 0; i < totalCandidatos; i++) {
+      if (candidatos[i].ssid == ssidPaiAtual) {
+        idxAtual = i;
+        break;
+      }
+    }
+    if (idxAtual > 0 && candidatos[0].rssi < candidatos[idxAtual].rssi + MARGEM_HISTERESE_DB) {
+      CandidatoRoteador atual = candidatos[idxAtual];
+      for (int i = idxAtual; i > 0; i--) {
+        candidatos[i] = candidatos[i - 1];
+      }
+      candidatos[0] = atual;
+      Serial.printf("[%s][HISTERESE] Preferindo pai atual %s (%d dBm; margem %d dB).\n",
+                    SENSOR_ID, atual.ssid.c_str(), atual.rssi, MARGEM_HISTERESE_DB);
+    }
+  }
+
   // Testa cada roteador em ordem de potência: só aceita aquele que realmente fala com o Coletor!
   for (int i = 0; i < totalCandidatos; i++) {
     if (conectarETestarRoteador(candidatos[i].ssid, candidatos[i].rssi)) {
@@ -174,10 +197,43 @@ void escolherEMudarRoteador() {
   Serial.printf("[%s] Nenhum dos roteadores encontrados tem caminho ate o Coletor no momento!\n", SENSOR_ID);
 }
 
+// Alterna niveis de deteccao de perda (1..4) e histerese (h) pelo Monitor Serial
+void lerComandosSerial() {
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c == '1') {
+      timeoutAckMs = 250;
+      maxFalhasSeguidas = 1;
+      falhasSeguidas = 0;
+      Serial.println("\n[CONFIG] Nivel 1 ativo: 250 ms (1 falha, timeout 250 ms)");
+    } else if (c == '2') {
+      timeoutAckMs = 950;
+      maxFalhasSeguidas = 1;
+      falhasSeguidas = 0;
+      Serial.println("\n[CONFIG] Nivel 2 ativo: 1 s (1 falha, timeout 950 ms)");
+    } else if (c == '3') {
+      timeoutAckMs = 600;
+      maxFalhasSeguidas = 3;
+      falhasSeguidas = 0;
+      Serial.println("\n[CONFIG] Nivel 3 ativo: 3 s (3 falhas, timeout 600 ms)");
+    } else if (c == '4') {
+      timeoutAckMs = 600;
+      maxFalhasSeguidas = 6;
+      falhasSeguidas = 0;
+      Serial.println("\n[CONFIG] Nivel 4 ativo: 6 s (6 falhas, timeout 600 ms)");
+    } else if (c == 'h' || c == 'H') {
+      histereseAtiva = !histereseAtiva;
+      Serial.printf("\n[CONFIG] Histerese (%d dB): %s\n",
+                    MARGEM_HISTERESE_DB, histereseAtiva ? "ATIVADA" : "DESATIVADA");
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1500);
   Serial.println("\n=== INICIANDO SENSOR " SENSOR_ID " ===");
+  Serial.println("Comandos: '1'=250ms | '2'=1s | '3'=3s | '4'=6s | 'h'=histerese");
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -191,6 +247,8 @@ void setup() {
 }
 
 void loop() {
+  lerComandosSerial();
+
   unsigned long agora = millis();
   if (agora - ultimoEnvioMs < INTERVALO_ENVIO_MS) {
     return;
@@ -232,7 +290,7 @@ void loop() {
   char ackEsperado[32];
   protocolo::montarAckSeq(ackEsperado, sizeof(ackEsperado), SENSOR_ID, (unsigned long)seqNum);
 
-  while (millis() - tEnvio < TIMEOUT_ACK_MS) {
+  while (millis() - tEnvio < timeoutAckMs) {
     int tam = udp.parsePacket();
     if (tam > 0) {
       int lidos = udp.read(bufferAck, sizeof(bufferAck) - 1);
@@ -258,14 +316,15 @@ void loop() {
     ultimoRttMs = -1;
     Serial.printf("[%s][ROTA MORTA] %s informou que perdeu caminho ate o Coletor! Trocando agora...\n",
                   SENSOR_ID, ssidPaiAtual.c_str());
+    ssidPaiAtual = "";
     escolherEMudarRoteador();
   } else if (!recebeuAck) {
     ultimoRttMs = -1;
     falhasSeguidas++;
     Serial.printf("[%s][TIMEOUT] Sem ACK de %s (%d/%d)\n",
-                  SENSOR_ID, ssidPaiAtual.c_str(), falhasSeguidas, MAX_FALHAS_SEGUIDAS);
+                  SENSOR_ID, ssidPaiAtual.c_str(), falhasSeguidas, maxFalhasSeguidas);
 
-    if (falhasSeguidas >= MAX_FALHAS_SEGUIDAS) {
+    if (falhasSeguidas >= maxFalhasSeguidas) {
       Serial.printf("[%s][RECUPERACAO] Limite de falhas atingido! Buscando roteador com caminho ativo...\n",
                     SENSOR_ID);
       escolherEMudarRoteador();
