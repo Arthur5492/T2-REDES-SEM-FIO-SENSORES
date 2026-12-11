@@ -3,9 +3,9 @@
 Run the tests with the four boards on the USB ports of this computer.
 
 Usage:
-    python testes/rodar_testes.py queda cenario2      # run these stages
-    python testes/rodar_testes.py instavel            # weak link (sensors far from the routers)
-    python testes/rodar_testes.py --separar csv/tudo.csv
+    python investigacao/rodar_testes.py queda cenario2      # run these stages
+    python investigacao/rodar_testes.py instavel            # weak link (sensors far from the routers)
+    python investigacao/rodar_testes.py --separar investigacao/csv/tudo.csv
 
 The script writes logs/<board>_<date>.log and logs/eventos_<date>.csv.
 '--separar' splits the collector CSV into one file for each stage. The file tudo.csv does not change.
@@ -24,6 +24,8 @@ from pathlib import Path
 
 import serial
 from serial.tools import list_ports
+
+LOGS = Path(__file__).resolve().parent / "logs"
 
 PLACAS = ("R1", "R2", "S1", "S2")
 ESTAVEL_S = 8          # all sensors must deliver for this time before a test
@@ -94,9 +96,9 @@ class Placa:
             self.ultimo_ack = agora
 
     def abrir_log(self, carimbo):
-        Path("logs").mkdir(exist_ok=True)
+        LOGS.mkdir(exist_ok=True)
         with self._trava:
-            self._log = open(f"logs/{self.id}_{carimbo}.log", "w", encoding="utf-8")
+            self._log = open(LOGS / f"{self.id}_{carimbo}.log", "w", encoding="utf-8")
             self._log.writelines(self._antes)
 
     def comando(self, c):
@@ -173,8 +175,8 @@ class Rede:
         except BaseException:
             self.fechar()
             raise
-        Path("logs").mkdir(exist_ok=True)
-        self._ev = open(f"logs/eventos_{carimbo}.csv", "w", newline="", encoding="utf-8")
+        LOGS.mkdir(exist_ok=True)
+        self._ev = open(LOGS / f"eventos_{carimbo}.csv", "w", newline="", encoding="utf-8")
         self._w = csv.writer(self._ev)
         self._w.writerow(["epoch_s", "evento", "valor"])
 
@@ -275,7 +277,7 @@ def separar(arquivo):
         colunas, linhas = leitor.fieldnames, list(leitor)
 
     acks = defaultdict(list)
-    for arq in Path("logs").glob("S*.log"):
+    for arq in LOGS.glob("S*.log"):
         for l in arq.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"\[(.{23})\] .*\[ACK\].*ACK;(S\d);(\d+)", l)
             if m:
@@ -288,7 +290,7 @@ def separar(arquivo):
     print(f"Diferença entre os relógios: {ajuste:.3f} s")
 
     etapas = {}
-    for arq in sorted(Path("logs").glob("eventos_*.csv")):
+    for arq in sorted(LOGS.glob("eventos_*.csv")):
         inicio = {}
         with open(arq, encoding="utf-8", newline="") as f:
             for r in csv.DictReader(f):

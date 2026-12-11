@@ -6,6 +6,6 @@ medicoes.csv
 .venv/
 article/
 # Analysis output that the article does not use
-resultados/*.tex
-resultados/rtt.*
-resultados/trocas.*
+investigacao/resultados/*.tex
+investigacao/resultados/rtt.*
+investigacao/resultados/trocas.*

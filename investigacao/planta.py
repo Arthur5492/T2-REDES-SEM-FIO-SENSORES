@@ -3,7 +3,7 @@
 Floor plan of the place of the measurements (not to scale).
 
 Usage:
-    python analise/planta.py [output folder]
+    python investigacao/planta.py [output folder]
 """
 
 import sys
@@ -17,7 +17,7 @@ from matplotlib.patches import Circle, Rectangle
 PAREDE, VIDRO, PORTA, MOVEL = "#333333", "#3b8fd9", "#8a5a2b", "#d9d9d9"
 NO = {"S": "#f2a65a", "R": "#7fb2e5", "C": "#8cc98c"}
 
-saida = Path(sys.argv[1] if len(sys.argv) > 1 else "resultados")
+saida = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent / "resultados")
 saida.mkdir(parents=True, exist_ok=True)
 fig, ax = plt.subplots(figsize=(6.4, 4.4))
 

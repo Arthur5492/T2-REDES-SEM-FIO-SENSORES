@@ -3,7 +3,7 @@
 Analysis of the measurements: tables (CSV and LaTeX) and charts (PDF and PNG).
 
 Usage:
-    python analise/analise.py [--csv csv] [--logs logs] [--out resultados]
+    python investigacao/analise.py [--csv csv] [--logs logs] [--out resultados]
 
 Input (the script skips a file that is missing):
     csv/instavel.csv   unstable link, no forced failure
@@ -21,6 +21,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+PASTA = Path(__file__).resolve().parent
 NIVEIS = {"1": "250 ms", "2": "1 s", "3": "3 s", "4": "6 s", "?": "sem nível"}
 DURACAO_MIN_S = 20   # ignore a shorter level segment (typing error)
 LACUNA_MIN_S = 2.5   # a longer interval between two arrivals is an outage
@@ -393,9 +394,9 @@ def grafico(saida, nome, linhas, medida, eixo_y, titulo):
 
 def main():
     p = argparse.ArgumentParser(description="Tables and charts of the measurements.")
-    p.add_argument("--csv", default="csv", help="folder of the collector CSV files")
-    p.add_argument("--logs", default="logs", help="folder of the serial logs")
-    p.add_argument("--out", default="resultados", help="output folder")
+    p.add_argument("--csv", default=PASTA / "csv", help="folder of the collector CSV files")
+    p.add_argument("--logs", default=PASTA / "logs", help="folder of the serial logs")
+    p.add_argument("--out", default=PASTA / "resultados", help="output folder")
     args = p.parse_args()
 
     saida = Path(args.out)

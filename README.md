@@ -30,7 +30,14 @@ redes_t2/
 ├── coletor/
 │   ├── coletor.py              # Coletor C (PC Linux): grava CSV e responde ACK
 │   └── log_serial.py           # Logger serial com timestamps e envio de comandos
-├── requirements.txt            # dependências Python (platformio e pyserial)
+├── investigacao/               # medições e análise da investigação D
+│   ├── rodar_testes.py         # testes automáticos pelas portas seriais
+│   ├── analise.py              # gera as tabelas e os gráficos
+│   ├── planta.py               # desenha a planta do local
+│   ├── csv/                    # medições do coletor (tudo.csv é o original)
+│   ├── logs/                   # logs seriais das placas e eventos dos testes
+│   └── resultados/             # tabelas e gráficos gerados
+├── requirements.txt            # dependências Python (platformio, pyserial e matplotlib)
 ├── .gitignore
 └── README.md
 ```
