@@ -27,6 +27,7 @@
 
 // ===================== CONFIGURACAO DO SENSOR =====================
 const unsigned long INTERVALO_ENVIO_MS = 1000; // 1 mensagem por segundo
+const unsigned long TIMEOUT_TESTE_ROTA_MS = 600; // Fixo: nao muda com o nivel da investigacao
 const int MARGEM_HISTERESE_DB          = 6;    // Margem minima em dB para trocar de pai
 
 unsigned long timeoutAckMs = 600; // Padrao nivel 3 (3 s = 3 x 1 s)
@@ -68,7 +69,7 @@ bool roteadorFalaComColetor() {
 
     unsigned long inicio = millis();
     char buf[64];
-    while (millis() - inicio < timeoutAckMs) {
+    while (millis() - inicio < TIMEOUT_TESTE_ROTA_MS) {
       int tam = udp.parsePacket();
       if (tam > 0) {
         int lidos = udp.read(buf, sizeof(buf) - 1);
@@ -244,18 +245,21 @@ void setup() {
 
   udp.begin(protocolo::UDP_PORT);
   escolherEMudarRoteador();
+  ultimoEnvioMs = millis();
 }
 
 void loop() {
   lerComandosSerial();
 
   unsigned long agora = millis();
-  if (agora - ultimoEnvioMs < INTERVALO_ENVIO_MS) {
+  unsigned long periodos = (agora - ultimoEnvioMs) / INTERVALO_ENVIO_MS;
+  if (periodos == 0) {
     return;
   }
-  ultimoEnvioMs = agora;
+  ultimoEnvioMs += periodos * INTERVALO_ENVIO_MS;
 
-  seqNum++;
+  // Conta tambem as mensagens que nao sairam durante o scan e a reconexao (perdas).
+  seqNum += periodos;
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.printf("[%s][SEQ %lu] Sem associacao Wi-Fi. Buscando roteador com rota...\n",
