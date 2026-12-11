@@ -1,0 +1,7 @@
+arquivo,sensor,enviadas,perdidas,entrega_pct,rtt_mediano_ms,rtt_maior_ms
+instavel,S1,750,3,99.6,12.0,464
+instavel,S2,750,43,94.3,30,485
+queda,S1,793,115,85.5,20.0,108
+queda,S2,793,116,85.4,17.0,102
+cenario2,S1,280,49,82.5,22,545
+cenario2,S2,281,8,97.2,20.0,50
