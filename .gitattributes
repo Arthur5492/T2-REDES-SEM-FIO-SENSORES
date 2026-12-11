@@ -1,0 +1,3 @@
+# Keep the measurements byte for byte
+csv/*.csv -text
+logs/* -text

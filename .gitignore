@@ -3,3 +3,9 @@
 __pycache__/
 *.pyc
 medicoes.csv
+.venv/
+article/
+# Analysis output that the article does not use
+resultados/*.tex
+resultados/rtt.*
+resultados/trocas.*
