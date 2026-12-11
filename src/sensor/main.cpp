@@ -33,6 +33,7 @@ const int MARGEM_HISTERESE_DB          = 6;    // Margem minima em dB para troca
 unsigned long timeoutAckMs = 600; // Padrao nivel 3 (3 s = 3 x 1 s)
 int maxFalhasSeguidas      = 3;
 bool histereseAtiva        = false;
+bool baixaPotencia         = false; // Comando 'p': reduz o alcance para o teste de enlace instavel
 // ==================================================================
 
 struct CandidatoRoteador {
@@ -226,6 +227,10 @@ void lerComandosSerial() {
       histereseAtiva = !histereseAtiva;
       Serial.printf("\n[CONFIG] Histerese (%d dB): %s\n",
                     MARGEM_HISTERESE_DB, histereseAtiva ? "ATIVADA" : "DESATIVADA");
+    } else if (c == 'p' || c == 'P') {
+      baixaPotencia = !baixaPotencia;
+      WiFi.setOutputPower(baixaPotencia ? 0.0f : 20.5f);
+      Serial.printf("\n[CONFIG] Baixa potencia: %s\n", baixaPotencia ? "ATIVADA" : "DESATIVADA");
     }
   }
 }

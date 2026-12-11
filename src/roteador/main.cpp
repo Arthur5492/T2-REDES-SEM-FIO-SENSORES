@@ -14,6 +14,7 @@
  *     'f' -> Simula falha apenas do caminho direto até o Coletor (força ir pelo outro roteador)
  *     'i' -> Simula isolamento total deste roteador ("não enxerga mais nada" / caminho sem saída)
  *     's' -> Escaneia redes Wi-Fi no ar
+ *     'p' -> Reduz/restaura a potência de transmissão (teste de enlace instável)
  */
 
 #include <Arduino.h>
@@ -63,6 +64,7 @@ String rotaAteColetor = "";   // Ex: "R1->C" ou "R1->R2->C" ou "R1->R2->R3->C"
 int saltosAteColetor = 999;   // 1 = direto no Coletor, 2 = via 1 roteador, 3 = via 2 roteadores...
 int falhasPai = 0;
 bool bloquearColetor = false; // Comando 'f': bloqueia só o caminho direto para o Coletor
+bool baixaPotencia   = false; // Comando 'p': reduz o alcance para o teste de enlace instavel
 bool isolarRoteador  = false; // Comando 'i': roteador não enxerga mais ninguém (caminho sem saída)
 unsigned long ultimoPingMs = 0;
 unsigned long ultimaBuscaMs = 0;
@@ -325,6 +327,10 @@ void lerComandosSerial() {
       }
     } else if (c == 's' || c == 'S') {
       escanearCanal();
+    } else if (c == 'p' || c == 'P') {
+      baixaPotencia = !baixaPotencia;
+      WiFi.setTxPower(baixaPotencia ? WIFI_POWER_MINUS_1dBm : WIFI_POWER_8_5dBm);
+      Serial.printf("\n[COMANDO SERIAL] Baixa potencia: %s\n", baixaPotencia ? "ATIVADA" : "DESATIVADA");
     }
   }
 }
