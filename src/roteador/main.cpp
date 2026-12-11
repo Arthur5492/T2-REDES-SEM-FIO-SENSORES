@@ -40,6 +40,8 @@ const unsigned long INTERVALO_PING_MS           = 2000;  // Heartbeat quando con
 const unsigned long INTERVALO_BUSCA_MS          = 8000;  // Intervalo entre buscas se estiver sem pai
 const unsigned long INTERVALO_VOLTAR_COLETOR_MS = 15000; // Se estiver em outro roteador, testa a cada 15s se o Coletor direto voltou
 const int MAX_FALHAS_PAI                        = 3;     // Falhas até trocar de pai
+const int TAM_PACOTE                            = 200;
+const int TAM_FILA                              = 8;     // Pacotes guardados durante a espera pelo pai
 // ====================================================================
 
 char MEU_ID[12];
@@ -65,6 +67,32 @@ bool isolarRoteador  = false; // Comando 'i': roteador não enxerga mais ningué
 unsigned long ultimoPingMs = 0;
 unsigned long ultimaBuscaMs = 0;
 unsigned long ultimoTesteColetorDiretoMs = 0;
+
+struct PacotePendente {
+  char dados[TAM_PACOTE];
+  IPAddress ip;
+  uint16_t porta;
+};
+
+PacotePendente fila[TAM_FILA];
+int inicioFila = 0;
+int totalFila = 0;
+
+// Guarda um pedido de um filho que chegou durante a espera pelo pai. O loop() o atende depois.
+void guardarPedido(const char* dados, IPAddress ip, uint16_t porta) {
+  if (!protocolo::ehDados(dados) && !protocolo::ehCheckColetor(dados) && !protocolo::ehPing(dados)) {
+    return;
+  }
+  if (totalFila == TAM_FILA) {
+    Serial.printf("[%s] Fila cheia. Pacote descartado: %s\n", MEU_ID, dados);
+    return;
+  }
+  PacotePendente& p = fila[(inicioFila + totalFila) % TAM_FILA];
+  strlcpy(p.dados, dados, sizeof(p.dados));
+  p.ip = ip;
+  p.porta = porta;
+  totalFila++;
+}
 
 void iniciarMeuAP() {
   IPAddress meuApIp(10, 0, numeroRoteador, 1);
@@ -111,7 +139,7 @@ bool testarCaminhoAteColetorNoPai(TipoPai tipoPretendido) {
     udp.endPacket();
 
     unsigned long inicio = millis();
-    char buf[96];
+    char buf[TAM_PACOTE];
     while (millis() - inicio < TIMEOUT_PAI_MS) {
       int tam = udp.parsePacket();
       if (tam > 0) {
@@ -152,6 +180,7 @@ bool testarCaminhoAteColetorNoPai(TipoPai tipoPretendido) {
             return false;
           }
         }
+        guardarPedido(buf, remIP, udp.remotePort());
       }
       delay(2);
     }
@@ -399,7 +428,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
   protocolo::montarAck(ackEsperado, sizeof(ackEsperado), origem, seq);
 
   unsigned long inicio = millis();
-  char bufAck[64];
+  char bufAck[TAM_PACOTE];
   bool recebeuAckDoPai = false;
 
   while (millis() - inicio < TIMEOUT_PAI_MS) {
@@ -422,6 +451,7 @@ void encaminharMensagem(char* msgRecebida, IPAddress ipFilho, uint16_t portaFilh
         udp.endPacket();
         break;
       }
+      guardarPedido(bufAck, remIP, udp.remotePort());
     }
     delay(1);
   }
@@ -456,34 +486,42 @@ void setup() {
   escolherPai();
 }
 
+void processarPacote(char* buffer, IPAddress ipRemoto, uint16_t portaRemota) {
+  // Quando um Sensor ou outro Roteador pergunta se este roteador chega até o Coletor:
+  if (protocolo::ehCheckColetor(buffer) || protocolo::ehPing(buffer)) {
+    char* idOrigem = strchr(buffer, ';');
+    if (idOrigem) idOrigem++; // pula o ';'
+
+    bool rotaOk = tenhoRotaVivaParaColetor(idOrigem);
+
+    udp.beginPacket(ipRemoto, portaRemota);
+    if (rotaOk) {
+      udp.printf("%s;%s", protocolo::TAG_ROTA_OK, rotaAteColetor.c_str());
+    } else {
+      udp.print(protocolo::TAG_ROTA_MORTA);
+    }
+    udp.endPacket();
+  } else if (protocolo::ehDados(buffer)) {
+    encaminharMensagem(buffer, ipRemoto, portaRemota);
+  }
+}
+
 void loop() {
   lerComandosSerial();
 
-  int tam = udp.parsePacket();
-  if (tam > 0) {
+  // Atende primeiro os pedidos que chegaram durante a espera pelo pai.
+  if (totalFila > 0) {
+    PacotePendente p = fila[inicioFila];
+    inicioFila = (inicioFila + 1) % TAM_FILA;
+    totalFila--;
+    processarPacote(p.dados, p.ip, p.porta);
+  } else if (udp.parsePacket() > 0) {
     IPAddress ipRemoto = udp.remoteIP();
     uint16_t portaRemota = udp.remotePort();
-    char buffer[200];
+    char buffer[TAM_PACOTE];
     int lidos = udp.read(buffer, sizeof(buffer) - 1);
     buffer[lidos] = '\0';
-
-    // Quando um Sensor ou outro Roteador pergunta se este roteador chega até o Coletor:
-    if (protocolo::ehCheckColetor(buffer) || protocolo::ehPing(buffer)) {
-      char* idOrigem = strchr(buffer, ';');
-      if (idOrigem) idOrigem++; // pula o ';'
-
-      bool rotaOk = tenhoRotaVivaParaColetor(idOrigem);
-
-      udp.beginPacket(ipRemoto, portaRemota);
-      if (rotaOk) {
-        udp.printf("%s;%s", protocolo::TAG_ROTA_OK, rotaAteColetor.c_str());
-      } else {
-        udp.print(protocolo::TAG_ROTA_MORTA);
-      }
-      udp.endPacket();
-    } else if (protocolo::ehDados(buffer)) {
-      encaminharMensagem(buffer, ipRemoto, portaRemota);
-    }
+    processarPacote(buffer, ipRemoto, portaRemota);
   }
 
   unsigned long agora = millis();
